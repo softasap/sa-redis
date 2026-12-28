@@ -1,0 +1,45 @@
+---
+# Ansible verifier playbook for the docker scenario.
+# Same shape as molecule/default/verify.yml but WITHOUT systemd/service/runtime
+# assertions: containers may lack systemd as PID 1, and the role skips service
+# restarts when docker_test is defined.
+- name: Verify role under test (docker)
+  hosts: all
+  gather_facts: true
+  become: true
+  tasks:
+    - name: Verify | Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    - name: Verify | Gather package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert redis-server package is installed
+      ansible.builtin.assert:
+        that:
+          - "'redis-server' in ansible_facts.packages"
+        fail_msg: "redis-server package is not installed"
+        success_msg: "redis-server package installed"
+
+    - name: Verify | Stat redis configuration file
+      ansible.builtin.stat:
+        path: /etc/redis/redis.conf
+      register: redis_conf
+
+    - name: Verify | Assert redis.conf exists
+      ansible.builtin.assert:
+        that:
+          - redis_conf.stat.exists
+        fail_msg: "/etc/redis/redis.conf was not found"
+
+    - name: Verify | Report redis-server version
+      ansible.builtin.command: /usr/bin/redis-server --version
+      register: redis_version
+      changed_when: false
+      failed_when: false
+
+    - name: Verify | Show redis-server version
+      ansible.builtin.debug:
+        msg: "{{ redis_version.stdout | default('redis-server version unavailable') }}"

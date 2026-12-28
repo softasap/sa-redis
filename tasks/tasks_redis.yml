@@ -14,7 +14,8 @@
   ansible.builtin.apt:
     pkg: "redis-server"
     state: "present"
-    update_cache: "yes"
+    update_cache: true
+    cache_valid_time: 86400
   become: true
   tags:
     - redis

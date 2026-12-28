@@ -1,0 +1,66 @@
+---
+# Ansible verifier playbook for the default (libvirt) scenario.
+# Runs after converge + idempotence during `molecule test`.
+- name: Verify role under test
+  hosts: all
+  gather_facts: true
+  become: true
+  tasks:
+    - name: Verify | Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    - name: Verify | Gather package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert redis-server package is installed
+      ansible.builtin.assert:
+        that:
+          - "'redis-server' in ansible_facts.packages"
+        fail_msg: "redis-server package is not installed"
+        success_msg: "redis-server package installed"
+
+    - name: Verify | Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Verify | Assert redis-server service unit is present
+      ansible.builtin.assert:
+        that:
+          - "'redis-server.service' in ansible_facts.services"
+        fail_msg: "redis-server.service not found in service facts"
+      when: ansible_facts.services is defined
+
+    - name: Verify | Ping redis
+      ansible.builtin.command: /usr/bin/redis-cli ping
+      register: redis_ping
+      changed_when: false
+      failed_when: false
+
+    - name: Verify | Assert redis responds with PONG
+      ansible.builtin.assert:
+        that:
+          - redis_ping.rc == 0
+          - "'PONG' in redis_ping.stdout"
+        fail_msg: "redis-cli ping did not return PONG (rc={{ redis_ping.rc }}): {{ redis_ping.stdout }} {{ redis_ping.stderr }}"
+
+    - name: Verify | Stat redis configuration file
+      ansible.builtin.stat:
+        path: /etc/redis/redis.conf
+      register: redis_conf
+
+    - name: Verify | Assert redis.conf exists
+      ansible.builtin.assert:
+        that:
+          - redis_conf.stat.exists
+        fail_msg: "/etc/redis/redis.conf was not found"
+
+    - name: Verify | Report redis-server version
+      ansible.builtin.command: /usr/bin/redis-server --version
+      register: redis_version
+      changed_when: false
+      failed_when: false
+
+    - name: Verify | Show redis-server version
+      ansible.builtin.debug:
+        msg: "{{ redis_version.stdout | default('redis-server version unavailable') }}"
