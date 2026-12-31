@@ -1,8 +1,7 @@
 ---
-# Ansible verifier playbook for the docker scenario.
-# Same shape as molecule/default/verify.yml but WITHOUT systemd/service/runtime
-# assertions: containers may lack systemd as PID 1, and the role skips service
-# restarts when docker_test is defined.
+# Ansible verifier playbook for the docker scenario (what CI runs).
+# redis is pure userspace — the gold SET/GET round-trip runs in containers
+# too. Safe-recipe containers run real systemd, so service asserts apply.
 - name: Verify role under test (docker)
   hosts: all
   gather_facts: true
@@ -33,6 +32,80 @@
         that:
           - redis_conf.stat.exists
         fail_msg: "/etc/redis/redis.conf was not found"
+
+    - name: Verify | Assert redis-server service active (systemd)
+      ansible.builtin.command: systemctl is-active redis-server
+      changed_when: false
+      register: redis_active
+      # noqa: command-instead-of-module
+
+    - name: Verify | Assert redis-server service enabled (systemd)
+      ansible.builtin.command: systemctl is-enabled redis-server
+      changed_when: false
+      register: redis_enabled
+      # noqa: command-instead-of-module
+
+    - name: Verify | Assert redis-server service running and enabled
+      ansible.builtin.assert:
+        that:
+          - redis_active.stdout | trim == 'active'
+          - redis_enabled.stdout | trim == 'enabled'
+        fail_msg: "redis-server service is not running/enabled"
+        success_msg: "redis-server service is running and enabled"
+
+    - name: Verify | Collect TCP listeners
+      ansible.builtin.command: ss -tln
+      changed_when: false
+      register: redis_listeners
+
+    - name: Verify | Assert 6379 listener bound
+      ansible.builtin.assert:
+        that:
+          - "':6379' in redis_listeners.stdout"
+        fail_msg: "no listener bound on 6379"
+        success_msg: "redis listener bound on 6379 (bind 127.0.0.1)"
+
+    - name: Verify | GOLD | PING -> PONG
+      ansible.builtin.command: /usr/bin/redis-cli PING
+      timeout: 15
+      changed_when: false
+      register: redis_ping
+
+    - name: Verify | GOLD | Assert PING returns PONG
+      ansible.builtin.assert:
+        that:
+          - redis_ping.rc == 0
+          - redis_ping.stdout | trim == 'PONG'
+        fail_msg: "PING did not return PONG (rc={{ redis_ping.rc }}): {{ redis_ping.stdout }} {{ redis_ping.stderr }}"
+
+    - name: Verify | GOLD | Generate unique round-trip key
+      ansible.builtin.set_fact:
+        redis_gold_key: "gold-{{ ansible_date_time.epoch }}-{{ 100000 | random }}"
+
+    - name: Verify | GOLD | SET the key through redis
+      ansible.builtin.command: "/usr/bin/redis-cli SET {{ redis_gold_key }} sa-redis-roundtrip"
+      timeout: 15
+      changed_when: false
+      register: redis_gold_set
+
+    - name: Verify | GOLD | Assert SET accepted
+      ansible.builtin.assert:
+        that:
+          - redis_gold_set.stdout | trim == 'OK'
+        fail_msg: "SET failed: {{ redis_gold_set.stdout }} {{ redis_gold_set.stderr }}"
+
+    - name: Verify | GOLD | GET the key back
+      ansible.builtin.command: "/usr/bin/redis-cli GET {{ redis_gold_key }}"
+      timeout: 15
+      changed_when: false
+      register: redis_gold_get
+
+    - name: Verify | GOLD | Assert GET round-trip value matches
+      ansible.builtin.assert:
+        that:
+          - redis_gold_get.stdout | trim == 'sa-redis-roundtrip'
+        fail_msg: "round-trip mismatch: got '{{ redis_gold_get.stdout | trim }}'"
+        success_msg: "GOLD round-trip OK: SET {{ redis_gold_key }} -> GET returns the stored value"
 
     - name: Verify | Report redis-server version
       ansible.builtin.command: /usr/bin/redis-server --version

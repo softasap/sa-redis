@@ -34,6 +34,12 @@ galaxy_info:
       versions:
         - bookworm
         - trixie
+    - name: EL
+      versions:
+        - "9"
+    - name: Alpine
+      versions:
+        - all
   galaxy_tags:
     - database
 
