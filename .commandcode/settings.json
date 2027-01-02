@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Shell(echo \"NOW=$(date '+%Y-%m-%d %H:%M %Z')\"; echo \"STAMP=$(date '+%Y-%m-%d-%H%M')\"; echo \"BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)\"; echo \"REPO=$(basename \"$(git rev-parse --show-toplevel 2>/dev/null)\")\")",
+      "mcp__repo-memory__memory_search",
+      "mcp__repo-memory__memory_list",
+      "Shell(curl -fsSL --max-time 25 https://endoflife.date/api/redis.json)",
+      "Shell(python3 -c import sys,json; d=json.load(sys.stdin); [print(c.get('cycle'),'| latest=',c.get('latest'),'| released=',c.get('latestReleaseDate'),'| eol=',c.get('eol'),'| lts=',c.get('lts')) for c in d[:8]])",
+      "mcp__repo-memory__memory_store"
+    ],
+    "deny": [],
+    "defaultMode": "default"
+  }
+}
