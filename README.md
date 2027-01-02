@@ -119,3 +119,9 @@ Testing (molecule)
 CI runs lint + the docker scenario on push/PR (`.github/workflows/ci.yml`);
 releases import the role into Ansible Galaxy on tags
 (`.github/workflows/release.yml`).
+
+## Migration notes
+
+### From 1.4.0
+
+- `option_install_using_chris_lea_ppa` — removed. The `ppa:chris-lea/redis-server` PPA is stale and unmaintained; the role installs distro-tracked redis now.
