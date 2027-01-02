@@ -1,0 +1,205 @@
+---
+# Ansible verifier playbook for the default (libvirt) scenario.
+# Per-family acceptance on all four platforms:
+# - package (redis-server on Debian family / redis on EL + Alpine)
+# - service running+enabled (systemd) / started (openrc on alpine)
+# - listener bound on 6379 per redis_bind_to (ss, netstat on alpine)
+# - GOLD round-trip: SET a unique key -> GET it back -> values match, PING -> PONG
+#   (auth-aware: reads requirepass from the conf and authenticates if set)
+# - config templating observable in the RUNNING instance (CONFIG GET bind)
+- name: Verify role under test
+  hosts: all
+  gather_facts: true
+  become: true
+  vars:
+    # verify is a separate play: role defaults are NOT loaded here — resolve
+    # per-host from inventory (scenario overrides) with the role default
+    redis_bind_to: "{{ hostvars[inventory_hostname].redis_bind_to | default('127.0.0.1') }}"
+  tasks:
+    - name: Verify | Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    - name: Verify | Gather package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert redis package is installed (family name)
+      vars:
+        redis_package: "{{ 'redis-server' if ansible_os_family == 'Debian' else 'redis' }}"
+      ansible.builtin.assert:
+        that:
+          - "redis_package in ansible_facts.packages"
+        fail_msg: "{{ redis_package }} package is not installed"
+        success_msg: "{{ redis_package }} package installed"
+
+    - name: Verify | Stat redis configuration file (family path)
+      ansible.builtin.stat:
+        path: "{{ '/etc/redis.conf' if ansible_os_family == 'Alpine' else '/etc/redis/redis.conf' }}"
+      register: redis_conf
+
+    - name: Verify | Assert redis.conf exists
+      ansible.builtin.assert:
+        that:
+          - redis_conf.stat.exists
+        fail_msg: "redis conf was not found"
+        success_msg: "redis conf present"
+
+    - name: Verify | Assert service is active (systemd)
+      vars:
+        redis_service: "{{ 'redis-server' if ansible_os_family == 'Debian' else 'redis' }}"
+      ansible.builtin.command: "systemctl is-active {{ redis_service }}"
+      changed_when: false
+      register: redis_active
+      # noqa: command-instead-of-module
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Assert service is enabled (systemd)
+      vars:
+        redis_service: "{{ 'redis-server' if ansible_os_family == 'Debian' else 'redis' }}"
+      ansible.builtin.command: "systemctl is-enabled {{ redis_service }}"
+      changed_when: false
+      register: redis_enabled
+      # noqa: command-instead-of-module
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Assert redis service running and enabled (systemd)
+      vars:
+        redis_service: "{{ 'redis-server' if ansible_os_family == 'Debian' else 'redis' }}"
+      ansible.builtin.assert:
+        that:
+          - redis_active.stdout | trim == 'active'
+          - redis_enabled.stdout | trim == 'enabled'
+        fail_msg: "redis service is not running/enabled"
+        success_msg: "redis service ({{ redis_service }}) is running and enabled"
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Assert redis openrc service started (alpine)
+      ansible.builtin.command: rc-service redis status
+      changed_when: false
+      failed_when: false
+      register: redis_openrc
+      # noqa: command-instead-of-module
+      when: ansible_service_mgr == 'openrc'
+
+    - name: Verify | Assert redis openrc service started
+      ansible.builtin.assert:
+        that:
+          - redis_openrc.stdout | trim is search('started')
+        fail_msg: "redis openrc service is not started"
+        success_msg: "redis openrc service is started"
+      when: ansible_service_mgr == 'openrc'
+
+    - name: Verify | Collect TCP listeners (ss)
+      ansible.builtin.command: ss -tln
+      changed_when: false
+      register: redis_listeners_ss
+      when: ansible_os_family != 'Alpine'
+
+    - name: Verify | Collect TCP listeners (netstat, alpine busybox)
+      ansible.builtin.command: netstat -tln
+      changed_when: false
+      register: redis_listeners_netstat
+      when: ansible_os_family == 'Alpine'
+
+    - name: Verify | Assert 6379 listener bound per redis_bind_to
+      vars:
+        redis_listener_dump: "{{ redis_listeners_ss.stdout if ansible_os_family != 'Alpine' else redis_listeners_netstat.stdout }}"
+      ansible.builtin.assert:
+        that:
+          - "':6379' in redis_listener_dump"
+        fail_msg: "no listener bound on 6379 for {{ redis_bind_to }}"
+        success_msg: "redis listener bound on 6379 (bind {{ redis_bind_to }})"
+
+    - name: Verify | Read requirepass from conf (auth-aware gold)
+      # distro confs ship requirepass commented out — grep rc is unreliable
+      # (pipeline rc comes from tr), so gate on stdout length below, not rc
+      ansible.builtin.shell: "grep -E '^requirepass ' {{ redis_conf.stat.path }} | awk '{print $2}' | tr -d '\"'"
+      changed_when: false
+      failed_when: false
+      register: redis_requirepass
+
+    - name: Verify | Resolve redis-cli auth args
+      # real list + argv form at call sites: an empty password must never be
+      # re-parsed as a subcommand (redis-cli -a '' PING eats PING as the
+      # password and blocks forever in the REPL)
+      ansible.builtin.set_fact:
+        redis_auth_args: "{{ ['-a', redis_requirepass.stdout | trim] if (redis_requirepass.stdout | trim | length > 0) else [] }}"
+
+    - name: Verify | GOLD | PING -> PONG
+      vars:
+        redis_cli_argv: "{{ ['/usr/bin/redis-cli'] + redis_auth_args + ['PING'] }}"
+      ansible.builtin.command:
+        argv: "{{ redis_cli_argv }}"
+      timeout: 15
+      changed_when: false
+      register: redis_ping
+
+    - name: Verify | GOLD | Assert PING returns PONG
+      ansible.builtin.assert:
+        that:
+          - redis_ping.rc == 0
+          - redis_ping.stdout | trim == 'PONG'
+        fail_msg: "PING did not return PONG (rc={{ redis_ping.rc }}): {{ redis_ping.stdout }} {{ redis_ping.stderr }}"
+
+    - name: Verify | GOLD | Generate unique round-trip key
+      ansible.builtin.set_fact:
+        redis_gold_key: "gold-{{ ansible_date_time.epoch }}-{{ 100000 | random }}"
+
+    - name: Verify | GOLD | SET the key through redis
+      vars:
+        redis_cli_argv: "{{ ['/usr/bin/redis-cli'] + redis_auth_args + ['SET', redis_gold_key, 'sa-redis-roundtrip'] }}"
+      ansible.builtin.command:
+        argv: "{{ redis_cli_argv }}"
+      timeout: 15
+      changed_when: false
+      register: redis_gold_set
+
+    - name: Verify | GOLD | Assert SET accepted
+      ansible.builtin.assert:
+        that:
+          - redis_gold_set.stdout | trim == 'OK'
+        fail_msg: "SET failed: {{ redis_gold_set.stdout }} {{ redis_gold_set.stderr }}"
+
+    - name: Verify | GOLD | GET the key back
+      vars:
+        redis_cli_argv: "{{ ['/usr/bin/redis-cli'] + redis_auth_args + ['GET', redis_gold_key] }}"
+      ansible.builtin.command:
+        argv: "{{ redis_cli_argv }}"
+      timeout: 15
+      changed_when: false
+      register: redis_gold_get
+
+    - name: Verify | GOLD | Assert GET round-trip value matches
+      ansible.builtin.assert:
+        that:
+          - redis_gold_get.stdout | trim == 'sa-redis-roundtrip'
+        fail_msg: "round-trip mismatch: got '{{ redis_gold_get.stdout | trim }}'"
+        success_msg: "GOLD round-trip OK: SET {{ redis_gold_key }} -> GET returns the stored value"
+
+    - name: Verify | Assert templated property observable in running instance
+      # CONFIG GET bind reflects the redis_bind_to line the role templated
+      vars:
+        redis_cli_argv: "{{ ['/usr/bin/redis-cli'] + redis_auth_args + ['CONFIG', 'GET', 'bind'] }}"
+      ansible.builtin.command:
+        argv: "{{ redis_cli_argv }}"
+      timeout: 15
+      changed_when: false
+      register: redis_config_bind
+
+    - name: Verify | Assert running config bind matches redis_bind_to
+      ansible.builtin.assert:
+        that:
+          - "redis_bind_to in redis_config_bind.stdout"
+        fail_msg: "running instance bind does not reflect redis_bind_to ({{ redis_bind_to }}): {{ redis_config_bind.stdout }}"
+        success_msg: "running instance binds per redis_bind_to ({{ redis_bind_to }}) — config templating observable"
+
+    - name: Verify | Report redis-server version
+      ansible.builtin.command: /usr/bin/redis-server --version
+      register: redis_version
+      changed_when: false
+      failed_when: false
+
+    - name: Verify | Show redis-server version
+      ansible.builtin.debug:
+        msg: "{{ redis_version.stdout | default('redis-server version unavailable') }}"

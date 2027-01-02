@@ -1,2 +1,9 @@
 ---
-# vars file for sa-redis
+# family map for redis packaging/naming (resolved lazily after fact gather)
+# Debian/Ubuntu: redis-server package + redis-server.service + /etc/redis/redis.conf
+# EL9 (AppStream): redis package + redis.service + /etc/redis/redis.conf
+#   (verified live: rpm -ql redis -> /etc/redis/redis.conf)
+# Alpine (main): redis package + openrc redis + /etc/redis.conf
+redis_package: "{{ 'redis-server' if ansible_os_family == 'Debian' else 'redis' }}"
+redis_service: "{{ 'redis-server' if ansible_os_family == 'Debian' else 'redis' }}"
+redis_conf: "{{ '/etc/redis.conf' if ansible_os_family == 'Alpine' else '/etc/redis/redis.conf' }}"
