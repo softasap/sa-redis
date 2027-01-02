@@ -1,7 +1,7 @@
 sa-redis
 =========
 
-[![CI](https://github.com/softasap/sa-redis/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/softasap/sa-redis/actions/workflows/ci.yml)
+[![Build Status](https://github.com/softasap/sa-redis/workflows/CI/badge.svg?event=push)](https://github.com/softasap/sa-redis/actions?query=workflow%3ACI)
 
 
 Installs basic redis setup with necessary system adjustments. Optional config patch.
